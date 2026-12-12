@@ -9,11 +9,13 @@ class RainHourWidget:
     TITLE_SPACING = 20
     DASH = "-"
     NO_RAIN_LABEL = "No rain in the hour"
+    UNAVAILABLE_LABEL = "Rain forecast unavailable"
     TITLE = "Rain in the hour:"
     TITLE_FONT = ImageFont.truetype(FONT_LOCATION, 15)
 
     def __init__(self, rain_intensity_by_datetime):
-        self.rain_intensity_by_datetime = rain_intensity_by_datetime
+        self.rain_intensity_by_datetime = rain_intensity_by_datetime or {}
+        self.forecast_available = bool(self.rain_intensity_by_datetime) and "error" not in self.rain_intensity_by_datetime
 
     def draw(self, pen):
         if self.rains_in_the_hour():
@@ -24,7 +26,7 @@ class RainHourWidget:
             self._draw_rain_images(pen, self.rain_intensity_by_datetime, offset_x)
             self._draw_time_labels(pen, self.rain_intensity_by_datetime, offset_x, offset_y=self.ICON_SIZE + self.ICON_SPACING)
         else:
-            pen.write((0, 0), self.NO_RAIN_LABEL, self.TITLE_FONT, center_x=self.width())
+            pen.write((0, 0), self._status_label(), self.TITLE_FONT, center_x=self.width())
 
     def width(self):
         if self.rains_in_the_hour():
@@ -32,16 +34,19 @@ class RainHourWidget:
             rain_images_width = len(self.rain_intensity_by_datetime.items()) * (self.ICON_SIZE + self.ICON_SPACING) - self.ICON_SPACING
             return title_width + self.TITLE_SPACING + rain_images_width
         else:
-            return text_width(self.NO_RAIN_LABEL, self.TITLE_FONT)
+            return text_width(self._status_label(), self.TITLE_FONT)
 
     def height(self):
         if self.rains_in_the_hour():
             return self.ICON_SIZE
         else:
-            return text_height(self.NO_RAIN_LABEL, self.TITLE_FONT)
+            return text_height(self._status_label(), self.TITLE_FONT)
 
     def rains_in_the_hour(self):
-        return any(value != 0 for value in self.rain_intensity_by_datetime.values())
+        return self.forecast_available and any(value != 0 for value in self.rain_intensity_by_datetime.values())
+
+    def _status_label(self):
+        return self.NO_RAIN_LABEL if self.forecast_available else self.UNAVAILABLE_LABEL
 
     def _draw_rain_images(self, pen, rain_intensity_by_datetime, offset_x):
         light_rain, medium_rain, heavy_rain = self._rain_images()
