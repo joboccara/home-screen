@@ -4,6 +4,7 @@ import logging
 import os
 import subprocess
 import sys
+from urllib.parse import urlsplit
 
 
 RESTART_MARKER = "HOME_SCREEN_STARTUP_SYNCED"
@@ -22,6 +23,17 @@ def _git(repo_dir, *arguments):
         timeout=GIT_TIMEOUT_SECONDS,
         env=environment,
     ).stdout.strip()
+
+
+def _fetch_remote(origin_url):
+    # Public GitHub repositories can be read over HTTPS without unlocking SSH keys.
+    ssh_prefix = "git@github.com:"
+    if origin_url.startswith(ssh_prefix):
+        return "https://github.com/" + origin_url[len(ssh_prefix):]
+    parsed = urlsplit(origin_url)
+    if parsed.scheme == "ssh" and parsed.hostname == "github.com":
+        return "https://github.com/" + parsed.path.lstrip("/")
+    return "origin"
 
 
 def _log(message, level=logging.INFO):
@@ -44,7 +56,9 @@ def sync_main(repo_dir):
             return False
 
         previous_commit = _git(repo_dir, "rev-parse", "HEAD")
-        _git(repo_dir, "fetch", "--no-tags", "origin", "refs/heads/main:refs/remotes/origin/main")
+        origin_url = _git(repo_dir, "remote", "get-url", "origin")
+        _git(repo_dir, "fetch", "--no-tags", _fetch_remote(origin_url),
+             "refs/heads/main:refs/remotes/origin/main")
         _git(repo_dir, "merge", "--ff-only", "--no-overwrite-ignore", "--no-edit", "origin/main")
         current_commit = _git(repo_dir, "rev-parse", "HEAD")
     except (OSError, subprocess.SubprocessError) as error:

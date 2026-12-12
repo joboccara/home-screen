@@ -39,6 +39,18 @@ def test_missing_logging_configuration_falls_back_to_stderr(monkeypatch, capsys)
     assert "Startup sync: starting the local checkout." in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("origin_url, fetch_remote", [
+    ("git@github.com:joboccara/home-screen.git", "https://github.com/joboccara/home-screen.git"),
+    ("ssh://git@github.com/joboccara/home-screen.git", "https://github.com/joboccara/home-screen.git"),
+    ("ssh://git@github.com:22/joboccara/home-screen.git", "https://github.com/joboccara/home-screen.git"),
+    ("https://github.com/joboccara/home-screen.git", "origin"),
+    ("git@example.com:joboccara/home-screen.git", "origin"),
+    ("/tmp/remote.git", "origin"),
+])
+def test_github_ssh_fetch_uses_https(origin_url, fetch_remote):
+    assert startup_sync._fetch_remote(origin_url) == fetch_remote
+
+
 def git(directory, *arguments):
     return subprocess.run(
         ["git", "-c", "commit.gpgsign=false", "-C", str(directory), *arguments],
@@ -80,6 +92,20 @@ def test_fast_forwards_main_and_keeps_ignored_secrets(repositories):
     assert (checkout / "app_secrets.py").read_text() == "local configuration"
     assert git(checkout, "rev-parse", "HEAD") == git(author, "rev-parse", "HEAD")
     assert startup_sync.sync_main(checkout) is False
+
+
+def test_github_ssh_origin_updates_without_ssh_credentials(repositories, monkeypatch):
+    remote, author, checkout = repositories
+    ssh_origin = "git@github.com:joboccara/home-screen.git"
+    git(checkout, "remote", "set-url", "origin", ssh_origin)
+    # Map HTTPS to a local repository so this exercises real Git without a network.
+    git(checkout, "config", f"url.{remote}.insteadOf", "https://github.com/joboccara/home-screen.git")
+    monkeypatch.setenv("GIT_SSH_COMMAND", "false")
+    publish_update(author)
+
+    assert startup_sync.sync_main(checkout) is True
+    assert (checkout / "app.txt").read_text() == "new version"
+    assert git(checkout, "config", "--get", "remote.origin.url") == ssh_origin
 
 
 def test_upstream_cannot_overwrite_ignored_local_configuration(repositories):
