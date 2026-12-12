@@ -1,6 +1,11 @@
 from pathlib import Path
 import os
 import sys
+from startup_sync import sync_on_startup
+
+if __name__ == "__main__":
+    sync_on_startup(Path(__file__).resolve().parent.parent)
+
 libdir = Path("/home/jonathan/projects/home-screen-dependencies/e-Paper/RaspberryPi_JetsonNano/python/lib")
 sys.path.append(str(libdir))
 

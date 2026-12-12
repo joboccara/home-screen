@@ -1,0 +1,60 @@
+"""Update the Pi checkout before importing the application or hardware drivers."""
+
+import os
+import subprocess
+import sys
+
+
+RESTART_MARKER = "HOME_SCREEN_STARTUP_SYNCED"
+GIT_TIMEOUT_SECONDS = 30
+
+
+def _git(repo_dir, *arguments):
+    environment = os.environ.copy()
+    environment["GIT_TERMINAL_PROMPT"] = "0"
+    environment.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=10")
+    return subprocess.run(
+        ["git", "-C", str(repo_dir), *arguments],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=GIT_TIMEOUT_SECONDS,
+        env=environment,
+    ).stdout.strip()
+
+
+def _log(message):
+    print(f"Startup sync: {message}", file=sys.stderr, flush=True)
+
+
+def sync_main(repo_dir):
+    """Fast-forward a clean main checkout; return whether its commit changed."""
+    try:
+        if _git(repo_dir, "symbolic-ref", "--quiet", "--short", "HEAD") != "main":
+            _log("not on main; starting the local checkout.")
+            return False
+        if _git(repo_dir, "status", "--porcelain", "--untracked-files=normal"):
+            _log("local changes found; starting the local checkout.")
+            return False
+
+        previous_commit = _git(repo_dir, "rev-parse", "HEAD")
+        _git(repo_dir, "fetch", "--no-tags", "origin", "refs/heads/main:refs/remotes/origin/main")
+        _git(repo_dir, "merge", "--ff-only", "--no-overwrite-ignore", "--no-edit", "origin/main")
+        current_commit = _git(repo_dir, "rev-parse", "HEAD")
+    except (OSError, subprocess.SubprocessError) as error:
+        _log(f"update failed ({error}); starting the local checkout.")
+        return False
+
+    _log(f"running commit {current_commit[:12]}.")
+    return current_commit != previous_commit
+
+
+def sync_on_startup(repo_dir):
+    # Consume this flag so it only skips the immediate restart, not future starts.
+    if os.environ.pop(RESTART_MARKER, None) == "1":
+        return
+    if sync_main(repo_dir):
+        environment = os.environ.copy()
+        environment[RESTART_MARKER] = "1"
+        arguments = getattr(sys, "orig_argv", [sys.executable, *sys.argv])
+        os.execve(sys.executable, arguments, environment)
