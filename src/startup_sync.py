@@ -62,7 +62,10 @@ def sync_main(repo_dir):
         _git(repo_dir, "merge", "--ff-only", "--no-overwrite-ignore", "--no-edit", "origin/main")
         current_commit = _git(repo_dir, "rev-parse", "HEAD")
     except (OSError, subprocess.SubprocessError) as error:
-        _log(f"update failed ({error}); starting the local checkout.", level=logging.ERROR)
+        details = str(error)
+        if isinstance(error, subprocess.CalledProcessError) and error.stderr:
+            details += f"\n{error.stderr.strip()}"
+        _log(f"update failed ({details}); starting the local checkout.", level=logging.ERROR)
         return False
 
     _log(f"running commit {current_commit[:12]}.")

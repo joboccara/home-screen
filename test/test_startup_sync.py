@@ -204,6 +204,15 @@ def test_missing_git_or_timeout_keeps_startup_running(monkeypatch, tmp_path, dat
     assert datadog_logger.log.call_args.args[0] == logging.ERROR
 
 
+def test_failed_git_command_logs_stderr(monkeypatch, tmp_path, datadog_logger):
+    error = subprocess.CalledProcessError(128, ["git", "fetch"], stderr="fatal: unable to access repository: certificate error\n")
+    monkeypatch.setattr(startup_sync, "_git", Mock(side_effect=error))
+
+    assert startup_sync.sync_main(tmp_path) is False
+
+    assert "fatal: unable to access repository: certificate error" in datadog_logger.log.call_args.args[1]
+
+
 def test_git_commands_are_bounded_and_noninteractive(monkeypatch, tmp_path):
     monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
     run = Mock(return_value=Mock(stdout="main\n"))
