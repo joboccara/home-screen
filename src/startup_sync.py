@@ -1,5 +1,6 @@
 """Update the Pi checkout before importing the application or hardware drivers."""
 
+import logging
 import os
 import subprocess
 import sys
@@ -23,8 +24,13 @@ def _git(repo_dir, *arguments):
     ).stdout.strip()
 
 
-def _log(message):
-    print(f"Startup sync: {message}", file=sys.stderr, flush=True)
+def _log(message, level=logging.INFO):
+    message = f"Startup sync: {message}"
+    try:
+        from app_logging import logger
+        logger.log(level, message)
+    except Exception as error:
+        print(f"{message} (Datadog logging unavailable: {error})", file=sys.stderr, flush=True)
 
 
 def sync_main(repo_dir):
@@ -42,7 +48,7 @@ def sync_main(repo_dir):
         _git(repo_dir, "merge", "--ff-only", "--no-overwrite-ignore", "--no-edit", "origin/main")
         current_commit = _git(repo_dir, "rev-parse", "HEAD")
     except (OSError, subprocess.SubprocessError) as error:
-        _log(f"update failed ({error}); starting the local checkout.")
+        _log(f"update failed ({error}); starting the local checkout.", level=logging.ERROR)
         return False
 
     _log(f"running commit {current_commit[:12]}.")

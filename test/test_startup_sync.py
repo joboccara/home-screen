@@ -1,11 +1,42 @@
+import logging
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from src import startup_sync
+
+
+@pytest.fixture(autouse=True)
+def datadog_logger(monkeypatch):
+    logger = Mock()
+    monkeypatch.setitem(sys.modules, "app_logging", SimpleNamespace(logger=logger))
+    return logger
+
+
+@pytest.mark.parametrize("level", [logging.INFO, logging.ERROR])
+def test_startup_logs_use_application_datadog_logger(datadog_logger, level):
+    startup_sync._log("test message", level=level)
+    datadog_logger.log.assert_called_once_with(level, "Startup sync: test message")
+
+
+def test_logging_failure_falls_back_to_stderr(datadog_logger, capsys):
+    datadog_logger.log.side_effect = RuntimeError("logging failed")
+
+    startup_sync._log("starting the local checkout.")
+
+    assert "Startup sync: starting the local checkout." in capsys.readouterr().err
+
+
+def test_missing_logging_configuration_falls_back_to_stderr(monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "app_logging", None)
+
+    startup_sync._log("starting the local checkout.")
+
+    assert "Startup sync: starting the local checkout." in capsys.readouterr().err
 
 
 def git(directory, *arguments):
@@ -141,9 +172,10 @@ def test_update_restarts_same_interpreter_once(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("error", [FileNotFoundError("git"), subprocess.TimeoutExpired("git", 30)])
-def test_missing_git_or_timeout_keeps_startup_running(monkeypatch, tmp_path, error):
+def test_missing_git_or_timeout_keeps_startup_running(monkeypatch, tmp_path, datadog_logger, error):
     monkeypatch.setattr(subprocess, "run", Mock(side_effect=error))
     assert startup_sync.sync_main(tmp_path) is False
+    assert datadog_logger.log.call_args.args[0] == logging.ERROR
 
 
 def test_git_commands_are_bounded_and_noninteractive(monkeypatch, tmp_path):

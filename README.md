@@ -15,8 +15,10 @@ branches, and diverged commits are preserved. Ignored files such as
 An update that would overwrite an ignored local file is skipped.
 If GitHub is unreachable or Git fails, the display starts from the local
 checkout. Each Git command has a 30-second timeout and disables interactive
-credential prompts. Startup messages go to stderr (captured by systemd when
-running as a service).
+credential prompts. Startup messages use the application's Datadog logger
+(`service:homescreen`), with errors marked accordingly. If the logger is
+unavailable, messages fall back to stderr (captured by systemd when running as a
+service).
 
 To enable this behavior on an existing Pi, install this change once:
 
