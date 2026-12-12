@@ -9,6 +9,11 @@ checkout before loading the application. When an update is applied, Python
 restarts once to load the updated launcher too. A one-use environment flag
 prevents that restart from checking for updates again.
 
+This repository is public. When `origin` uses a GitHub SSH URL, startup updates
+fetch the same repository over HTTPS, so they do not need an SSH key or its
+passphrase. The saved `origin` URL is unchanged. Other remote URLs continue to use
+`origin`.
+
 Updates run only on a clean `main` branch. Local edits, untracked files, other
 branches, and diverged commits are preserved. Ignored files such as
 `src/app_secrets.py` and the virtual environment do not block updates.
