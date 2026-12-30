@@ -54,7 +54,8 @@ def _selected_day_panel(driver, day_index, day_in_month):
     panel = driver.find_element(By.CLASS_NAME, "mf-atmogramme-panel--jours")
     date_parts = panel.find_element(By.CLASS_NAME, "mf-hero__date").text.split()
     # Selection and forecast rendering can finish at different times.
-    if len(date_parts) < 2 or date_parts[1] != day_in_month:
+    # The carousel pads single-digit days ("01"), while the header shows "1".
+    if len(date_parts) < 2 or date_parts[1].lstrip("0") != day_in_month.lstrip("0"):
         return False
     return panel if _periods_lis_from_day_li(panel) else False
 

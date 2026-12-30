@@ -59,15 +59,19 @@ def test_translates_date_with_or_without_month(date, expected):
 
 
 @pytest.mark.parametrize("initial_mode", ["heures", "jours"])
-def test_scraper_selects_daily_mode_and_reads_three_days(monkeypatch, initial_mode):
+@pytest.mark.parametrize("dates", [
+    [("12", "Samedi 12 Décembre"), ("13", "Dimanche 13 Décembre"), ("14", "Lundi 14 Décembre")],
+    [("30", "Mercredi 30 Décembre"), ("31", "Jeudi 31 Décembre"), ("01", "Vendredi 1 Janvier")],
+])
+def test_scraper_selects_daily_mode_and_reads_three_days(monkeypatch, initial_mode, dates):
     state = {"day": 2, "mode": initial_mode}
-    panels = [panel(f"Lundi {day} Décembre", [period("Soirée")]) for day in [12, 13, 14]]
+    panels = [panel(date, [period("Soirée")]) for _, date in dates]
     toggle = element(attributes={})
     toggle.get_attribute.side_effect = lambda name: str(state["mode"] == "jours").lower()
     toggle.click.side_effect = lambda: state.update(mode="jours")
     cards = []
     for index in range(3):
-        card = element(children={"mf-day-carousel__dom": element(attributes={"textContent": str(index + 12)})})
+        card = element(children={"mf-day-carousel__dom": element(attributes={"textContent": dates[index][0]})})
         card.get_attribute.side_effect = lambda name, index=index: str(state["day"] == index).lower()
         card.click.side_effect = lambda index=index: state.update(day=index)
         cards.append(card)
@@ -98,3 +102,12 @@ def test_waits_until_selected_day_forecast_has_updated():
     driver.find_element.return_value = panel("Samedi 12 Décembre", [period("Soirée")])
 
     assert weather_scraping._selected_day_panel(driver, 0, "13") is False
+
+
+def test_zero_padded_carousel_day_matches_unpadded_header():
+    driver = Mock()
+    driver.find_elements.return_value = [element(attributes={"aria-pressed": "true"})]
+    january_first = panel("Vendredi 1 Janvier", [period("Matin")])
+    driver.find_element.return_value = january_first
+
+    assert weather_scraping._selected_day_panel(driver, 0, "01") is january_first
