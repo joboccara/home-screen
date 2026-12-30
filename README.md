@@ -21,9 +21,34 @@ An update that would overwrite an ignored local file is skipped.
 If GitHub is unreachable or Git fails, the display starts from the local
 checkout. Each Git command has a 30-second timeout and disables interactive
 credential prompts. Startup messages use the application's Datadog logger
-(`service:homescreen`), with errors marked accordingly. If the logger is
-unavailable, messages fall back to stderr (captured by systemd when running as a
-service).
+(`service:homescreen`), with errors marked accordingly. Messages are always
+written to stderr first (captured by systemd when running as a service).
+Datadog delivery uses the existing application logger in a separate process with
+a five-second timeout, so unavailable DNS cannot block startup or hold the main
+application's logging lock.
+
+Every startup message includes a UTC timestamp and PID. The initial record adds
+the parent PID, effective user/UID, Linux boot ID, and system uptime. Successful
+checks include the previous/current commit, `updated=True` or `updated=False`,
+and fetch/total duration, so a completed check can be distinguished from an
+actual code update.
+
+If fetching fails, the error record includes Git's stderr, the failed phase,
+elapsed time, and one network snapshot: configured DNS servers/options,
+interface link states, default routes, and system DNS lookups for `github.com`
+and `example.com`. Commands share a six-second budget, with at most two seconds
+per command. Missing tools or expired checks are recorded as unavailable and
+the local application still starts. These checks use `ip` and `getent` on the Pi
+and do not modify network configuration or retry the fetch.
+
+To inspect records locally after a network failure:
+
+```sh
+journalctl -u YOUR_SCREEN_SERVICE --since "10 minutes ago" --no-pager
+```
+
+In Datadog, search for `service:homescreen "Startup sync"` and compare embedded
+timestamps, PIDs, and boot IDs across attempts.
 
 To enable this behavior on an existing Pi, install this change once:
 

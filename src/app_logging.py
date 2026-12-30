@@ -1,7 +1,7 @@
 import logging
 from datadog_api_client import ApiClient, Configuration
 from datadog_api_client.v2.api.logs_api import LogsApi
-from datadog_api_client.v2.models import *
+from datadog_api_client.v2.model.http_log_item import HTTPLogItem
 
 from app_secrets import DATADOG_API_KEY
 
