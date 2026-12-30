@@ -1,7 +1,9 @@
+import json
 import logging
 import os
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -10,17 +12,45 @@ import pytest
 from src import startup_sync
 
 
+@pytest.fixture
+def real_log_sender():
+    return startup_sync._send_to_datadog
+
+
+@pytest.fixture
+def real_network_collector():
+    return startup_sync._network_diagnostics
+
+
 @pytest.fixture(autouse=True)
-def datadog_logger(monkeypatch):
+def network_snapshot(monkeypatch, real_network_collector):
+    collect = Mock(return_value={"test": "network snapshot"})
+    monkeypatch.setattr(startup_sync, "_network_diagnostics", collect)
+    return collect
+
+
+@pytest.fixture(autouse=True)
+def datadog_logger(monkeypatch, real_log_sender):
     logger = Mock()
-    monkeypatch.setitem(sys.modules, "app_logging", SimpleNamespace(logger=logger))
+
+    def send(level, message):
+        logger.log(level, message)
+        return SimpleNamespace(stderr="")
+
+    monkeypatch.setattr(startup_sync, "_send_to_datadog", send)
     return logger
 
 
 @pytest.mark.parametrize("level", [logging.INFO, logging.ERROR])
-def test_startup_logs_use_application_datadog_logger(datadog_logger, level):
+def test_startup_logs_use_application_datadog_logger_and_stderr(datadog_logger, capsys, level):
     startup_sync._log("test message", level=level)
-    datadog_logger.log.assert_called_once_with(level, "Startup sync: test message")
+    datadog_logger.log.assert_called_once()
+    actual_level, message = datadog_logger.log.call_args.args
+    assert actual_level == level
+    assert message.startswith("Startup sync: test message")
+    assert "time=" in message
+    assert f"pid={os.getpid()}" in message
+    assert message in capsys.readouterr().err
 
 
 def test_logging_failure_falls_back_to_stderr(datadog_logger, capsys):
@@ -32,11 +62,148 @@ def test_logging_failure_falls_back_to_stderr(datadog_logger, capsys):
 
 
 def test_missing_logging_configuration_falls_back_to_stderr(monkeypatch, capsys):
-    monkeypatch.setitem(sys.modules, "app_logging", None)
+    monkeypatch.setattr(startup_sync, "_send_to_datadog", Mock(side_effect=ImportError("app_logging unavailable")))
 
     startup_sync._log("starting the local checkout.")
 
     assert "Startup sync: starting the local checkout." in capsys.readouterr().err
+
+
+def test_datadog_delivery_uses_existing_logger_in_separate_process(monkeypatch, tmp_path, real_log_sender):
+    (tmp_path / "app_logging.py").write_text(
+        "import json\nclass Logger:\n    def log(self, level, message):\n"
+        "        print(json.dumps([level, message]))\nlogger = Logger()\n")
+    monkeypatch.setattr(startup_sync, "LOG_MODULE_DIR", tmp_path)
+
+    result = real_log_sender(logging.ERROR, "diagnostic\nmessage with 'quotes'")
+
+    assert json.loads(result.stdout) == [logging.ERROR, "diagnostic\nmessage with 'quotes'"]
+
+
+def test_stuck_datadog_process_cannot_block_startup(monkeypatch, tmp_path, capsys, real_log_sender):
+    (tmp_path / "app_logging.py").write_text("import time\ntime.sleep(30)\nlogger = None\n")
+    monkeypatch.setattr(startup_sync, "LOG_MODULE_DIR", tmp_path)
+    monkeypatch.setattr(startup_sync, "DATADOG_TIMEOUT_SECONDS", 0.1)
+    monkeypatch.setattr(startup_sync, "_send_to_datadog", real_log_sender)
+
+    started = time.monotonic()
+    startup_sync._log("offline evidence")
+
+    assert time.monotonic() - started < 2
+    stderr = capsys.readouterr().err
+    assert "Startup sync: offline evidence" in stderr
+    assert "Datadog logging unavailable" in stderr
+
+
+def test_datadog_child_import_failure_is_visible_locally(monkeypatch, tmp_path, capsys, real_log_sender):
+    (tmp_path / "app_logging.py").write_text("raise RuntimeError('logger configuration missing')\n")
+    monkeypatch.setattr(startup_sync, "LOG_MODULE_DIR", tmp_path)
+    monkeypatch.setattr(startup_sync, "_send_to_datadog", real_log_sender)
+
+    startup_sync._log("original startup evidence")
+
+    stderr = capsys.readouterr().err
+    assert "Startup sync: original startup evidence" in stderr
+    assert "RuntimeError: logger configuration missing" in stderr
+
+
+def test_local_log_is_written_before_attempting_remote_delivery(monkeypatch, capsys):
+    local_messages = []
+
+    def send(level, message):
+        local_messages.append(capsys.readouterr().err)
+        return SimpleNamespace(stderr="")
+
+    monkeypatch.setattr(startup_sync, "_send_to_datadog", send)
+    startup_sync._log("persist before delivery")
+    assert "Startup sync: persist before delivery" in local_messages[0]
+
+
+def test_diagnostic_probe_obeys_remaining_budget(monkeypatch):
+    monkeypatch.setattr(startup_sync.time, "monotonic", lambda: 10)
+    run = Mock(return_value=SimpleNamespace(returncode=0, stdout="ok", stderr=""))
+    monkeypatch.setattr(subprocess, "run", run)
+
+    assert startup_sync._probe(["getent", "ahosts", "github.com"], 10.25)["stdout"] == "ok"
+    assert run.call_args.kwargs["timeout"] == 0.25
+    run.reset_mock()
+    assert "exhausted" in startup_sync._probe(["getent"], 9)["error"]
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("error", [FileNotFoundError("ip"), subprocess.TimeoutExpired("getent", 2)])
+def test_missing_or_hung_diagnostic_tool_returns_evidence(monkeypatch, error):
+    monkeypatch.setattr(subprocess, "run", Mock(side_effect=error))
+    assert "error" in startup_sync._probe(["getent", "ahosts", "github.com"], time.monotonic() + 6)
+
+
+def test_network_snapshot_captures_dns_routes_and_link_state(monkeypatch, real_network_collector):
+    monkeypatch.setattr(startup_sync, "_read_text", lambda name: "nameserver 192.0.2.1\nsearch private.example\noptions timeout:1")
+
+    def probe(arguments, deadline):
+        if arguments[:3] == ["ip", "-j", "link"]:
+            stdout = json.dumps([{"ifname": "wlan0", "operstate": "UP", "flags": ["UP"], "address": "ignored-mac"}])
+        elif arguments[0] == "ip":
+            stdout = json.dumps([{"dst": "default", "dev": "wlan0", "gateway": "192.0.2.1"}])
+        elif arguments[-1] == "github.com":
+            return {"returncode": 2, "stdout": "", "stderr": "lookup failed"}
+        else:
+            stdout = "192.0.2.2 STREAM example.com\n192.0.2.2 DGRAM\n"
+        return {"returncode": 0, "stdout": stdout, "stderr": ""}
+
+    monkeypatch.setattr(startup_sync, "_probe", probe)
+    snapshot = real_network_collector()
+
+    assert snapshot["resolver"] == ["nameserver 192.0.2.1", "options timeout:1"]
+    assert snapshot["interfaces"] == [{"ifname": "wlan0", "operstate": "UP", "flags": ["UP"]}]
+    assert snapshot["default_routes"][0]["dev"] == "wlan0"
+    assert snapshot["dns"]["github.com"]["returncode"] == 2
+    assert snapshot["dns"]["example.com"]["addresses"] == ["192.0.2.2"]
+
+
+def test_startup_identity_records_process_user_and_boot(monkeypatch):
+    files = {"/proc/uptime": "123.4 50.0", "/proc/sys/kernel/random/boot_id": "test-boot"}
+    monkeypatch.setattr(startup_sync, "_read_text", files.get)
+
+    identity = startup_sync._startup_identity()
+
+    assert identity["pid"] == os.getpid()
+    assert identity["ppid"] == os.getppid()
+    assert identity["uid"] == os.geteuid()
+    assert identity["user"]
+    assert identity["uptime_seconds"] == "123.4"
+    assert identity["boot_id"] == "test-boot"
+
+
+def test_fetch_failure_captures_network_evidence_once(monkeypatch, tmp_path, datadog_logger, network_snapshot):
+    error = subprocess.CalledProcessError(128, ["git", "fetch"], stderr="Could not resolve host: github.com")
+    git_command = Mock(side_effect=["main", "", "before", "https://github.com/joboccara/home-screen.git", error])
+    monkeypatch.setattr(startup_sync, "_git", git_command)
+
+    assert startup_sync.sync_main(tmp_path) is False
+
+    network_snapshot.assert_called_once()
+    assert git_command.call_count == 5
+    level, message = datadog_logger.log.call_args.args
+    assert level == logging.ERROR
+    assert "Could not resolve host" in message
+    assert '"phase": "fetch"' in message
+    assert '"fetch_seconds":' in message
+    assert '"test": "network snapshot"' in message
+
+
+@pytest.mark.parametrize("current", ["before", "after"])
+def test_success_distinguishes_check_from_update(monkeypatch, tmp_path, datadog_logger, network_snapshot, current):
+    monkeypatch.setattr(startup_sync, "_git", Mock(side_effect=["main", "", "before", "origin-url", "", "", current]))
+
+    assert startup_sync.sync_main(tmp_path) is (current != "before")
+
+    message = datadog_logger.log.call_args.args[1]
+    assert f"running commit {current}" in message
+    assert "previous=before" in message
+    assert f"updated={current != 'before'}" in message
+    assert "fetch_seconds=" in message
+    network_snapshot.assert_not_called()
 
 
 @pytest.mark.parametrize("origin_url, fetch_remote", [
